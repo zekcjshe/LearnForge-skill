@@ -114,3 +114,33 @@ integration_strategy:
    # 2. 确定性质量审计（Active Recall 检验、代码与 Mermaid 检查、Wikilink 真实性、Anchor 双轨溯源与审计资产检查）
    python "<skills-dir>/video2obsidian/validate_note.py" "note_final.md" --vault "<vault-dir>" --archive "<archive-path>" --audit "<audit-json-path>"
    ```
+
+---
+
+## 🧠 State Hydration Protocol (状态注水协议)
+
+当用户发起学习互动（例如“继续学习 0-1 背包”或“复习昨天讲的 TCP 三次握手”）时，AI **严禁只机械阅读静态 Markdown 笔记**，必须先执行状态注水，实现真正的状态自适应：
+
+```text
+用户发起："继续学习 TCP 三次握手"
+             ↓
+1. 执行 CLI 提取当前学习者最小上下文:
+   python learnforge.py context "net.tcp.handshake" --vault "<vault-dir>"
+             ↓
+2. 注入结构化 LearnerContext:
+   - target_topic: "net.tcp.handshake"
+   - overall_status: "LEARNING"
+   - known: 已经达到 STABLE 的知识点 (跳过初级概念灌输)
+   - gaps: 当前薄弱点 (如: lf.net.tcp.syn_flood_defense, recall: 0.45)
+   - current_weaknesses: ["半连接队列溢出", "SYN Cookie 原理"]
+   - recent_failures: 上次答错的题型与诊断
+             ↓
+3. AI 自适应生成交互:
+   - 避免从零背诵定义，直接针对上一次的未掌握点发起 Targeted Recall 或变式挑战
+             ↓
+4. 用户作答后即时记录闭环:
+   python learnforge.py record "<attempt-json>" --vault "<vault-dir>"
+             ↓
+   返回 Delta 增量与最新状态，完成跨 Session 状态继承！
+```
+
