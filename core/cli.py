@@ -124,8 +124,10 @@ def cmd_session_start(args: argparse.Namespace, runtime: Runtime) -> int:
     return 0
 
 
-def cmd_session_answer(args: argparse.Namespace, runtime: Runtime) -> int:
+def cmd_session_submit(args: argparse.Namespace, runtime: Runtime) -> int:
     from core.entities import Question
+    from core.evaluator import AssessmentAdapter
+
     q_input = args.question
     if Path(q_input).exists():
         q_raw = Path(q_input).read_text(encoding="utf-8")
@@ -139,11 +141,26 @@ def cmd_session_answer(args: argparse.Namespace, runtime: Runtime) -> int:
         print(f"[ERROR] 解析 Question 失败: {e}", file=sys.stderr)
         return 1
 
-    result = runtime.submit_answer(
-        session_id=args.session,
-        question=question,
-        user_answer=args.answer,
-    )
+    assess_input = getattr(args, "assessment", None)
+    if assess_input:
+        if Path(assess_input).exists():
+            assess_raw = Path(assess_input).read_text(encoding="utf-8")
+        else:
+            assess_raw = assess_input
+    else:
+        assess_raw = None
+
+    try:
+        result = runtime.submit_assessment(
+            session_id=args.session,
+            question=question,
+            user_answer=args.answer,
+            assessment=assess_raw if assess_raw else AssessmentAdapter.offline_heuristic_evaluate(question, args.answer),
+        )
+    except Exception as e:
+        print(f"[ERROR] 提交 Assessment 失败: {e}", file=sys.stderr)
+        return 1
+
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -178,24 +195,32 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_replay.set_defaults(func=cmd_replay)
 
     # evaluate
-    p_eval = subparsers.add_parser("evaluate", help="对用户自然语言回答执行结构化判卷并输出校验后的 Assessment")
+    p_eval = subparsers.add_parser("evaluate", help="对用户自然语言回答执行离线启发式判卷并输出校验后的 Assessment")
     p_eval.add_argument("--question", required=True, help="试题 JSON 或试题定义文件")
     p_eval.add_argument("--answer", required=True, help="用户自然语言回答文本")
     p_eval.set_defaults(func=cmd_evaluate)
 
-    # session (Phase 1.3 原子闭环)
-    p_sess = subparsers.add_parser("session", help="原子学习会话管理 (start / answer)")
+    # session (Phase 1.3/1.4 原子闭环: Agent 评估 -> Runtime 校验与状态更新)
+    p_sess = subparsers.add_parser("session", help="原子学习会话管理 (start / submit / record)")
     sess_subs = p_sess.add_subparsers(dest="subcommand", required=True)
 
     p_s_start = sess_subs.add_parser("start", help="启动学习 Session 并获取初始上下文与行动指引")
     p_s_start.add_argument("topic", help="目标主题 ID")
     p_s_start.set_defaults(func=cmd_session_start)
 
-    p_s_answer = sess_subs.add_parser("answer", help="原子提交答案并自动完成 评估->校验->落盘->状态更新")
+    p_s_submit = sess_subs.add_parser("submit", help="原子提交 Agent 评估结果并自动完成 校验->落盘->状态更新")
+    p_s_submit.add_argument("--session", required=True, help="会话 ID (从 session start 获取)")
+    p_s_submit.add_argument("--question", required=True, help="试题 JSON 或文件路径")
+    p_s_submit.add_argument("--answer", required=True, help="用户自然语言回答")
+    p_s_submit.add_argument("--assessment", required=False, default=None, help="Agent 评估结果 JSON 或文件路径")
+    p_s_submit.set_defaults(func=cmd_session_submit)
+
+    p_s_answer = sess_subs.add_parser("answer", help="submit 别名")
     p_s_answer.add_argument("--session", required=True, help="会话 ID (从 session start 获取)")
     p_s_answer.add_argument("--question", required=True, help="试题 JSON 或文件路径")
     p_s_answer.add_argument("--answer", required=True, help="用户自然语言回答")
-    p_s_answer.set_defaults(func=cmd_session_answer)
+    p_s_answer.add_argument("--assessment", required=False, default=None, help="Agent 评估结果 JSON 或文件路径")
+    p_s_answer.set_defaults(func=cmd_session_submit)
 
     parsed = parser.parse_args(argv)
     runtime = Runtime(vault_path=parsed.vault)

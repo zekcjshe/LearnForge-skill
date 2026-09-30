@@ -3,18 +3,15 @@
 """
 Golden Demo 端到端全流程验证：0-1 背包问题 (0-1 Knapsack)
 
-严格闭环验证用户第十五条要求：
-  1. 生成/已有 Markdown 笔记与 Knowledge IDs
-  2. 产生 Question
-  3. 用户提交答案
-  4. 评估输出结构化 Assessment (LLM / Mock Evaluator)
-  5. Attempt 写入 attempts.jsonl (Append-only)
-  6. StateEngine 确定性计算并更新 Learner State
-  7. state.json 与 runtime.db 同步更新
-  8. 第二天开启新 Session
-  9. learnforge context 能精确读出上一次的未掌握盲区与失败记录
-  10. 避免从头讲起，直接基于掌握度发起针对性查漏补缺
-  11. 补缺成功后弱点消除，全量 replay 保证 100% 确定性幂等
+严格闭环验证 Phase 1.4 Agent <-> Runtime Assessment Contract:
+  1. 当前宿主 Agent 执行 session start 获取 Learner Context
+  2. Agent 依据 Context 生成 Question
+  3. 用户提交自然语言答案
+  4. Agent 进行认知诊断，输出符合 Contract 的 Assessment JSON
+  5. Runtime.submit_assessment 原子单步完成校验、维度继承、写入 Attempt 与 BKT 状态推进
+  6. 验证 current_weaknesses 严格只收纳标签 ID，绝无自然语言 diagnosis 污染
+  7. 第二天开启新 Session 验证上下文继承与弱点靶向
+  8. 补缺成功后弱点标签消除，全量 replay 保证 100% 确定性幂等
 """
 
 import json
@@ -22,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.entities import Assessment, Attempt, KnowledgeItem, Question
+from core.entities import Attempt, KnowledgeItem, Question
 from core.evaluator import AssessmentAdapter
 from core.runtime import Runtime
 from core.state_engine import StateEngine
@@ -74,49 +71,22 @@ class TestGoldenDemoKnapsack(unittest.TestCase):
 
     def test_end_to_end_learning_lifecycle(self):
         # -------------------------------------------------------------
-        # Phase A: Session 1 冷启动与初始上下文检查
+        # Phase A: Session 1 启动与初始上下文检查 (session start)
         # -------------------------------------------------------------
-        ctx_session_1 = self.runtime.get_topic_context(self.topic_id)
+        sess_1 = self.runtime.start_session(self.topic_id)
+        session_id_1 = sess_1["session_id"]
+        ctx_session_1 = sess_1["context"]
+
         self.assertEqual(ctx_session_1["target_topic"], self.topic_id)
         self.assertEqual(ctx_session_1["overall_status"], "UNSEEN")
         self.assertEqual(len(ctx_session_1["unseen"]), 3)
         self.assertEqual(ctx_session_1["known"], [])
         self.assertEqual(ctx_session_1["gaps"], [])
+        self.assertIn("next_action", sess_1)
 
         # -------------------------------------------------------------
-        # Phase B: 用户开始第一题 (状态定义) -> 真实自然语言回答 -> LLM 评分 -> StateEngine
+        # Phase B: 用户回答第一题 (状态定义) -> Agent 评估 -> submit_assessment
         # -------------------------------------------------------------
-        def mock_llm_evaluator(prompt: str) -> str:
-            """模拟 LLM 阅读 Prompt 并输出结构化 JSON 评估。"""
-            if "只考虑前 i 个物品" in prompt:
-                return json.dumps({
-                    "result": "correct",
-                    "score": 1.0,
-                    "dimension": "recall",
-                    "missing": [],
-                    "diagnosis": "精准给出状态定义与容量约束限制",
-                    "misconceptions": [],
-                })
-            elif "从 0 遍历到 V" in prompt:
-                return json.dumps({
-                    "result": "wrong",
-                    "score": 0.0,
-                    "dimension": "transfer",
-                    "missing": ["reverse_iteration_order", "unbounded_knapsack_hazard"],
-                    "diagnosis": "误以为正序可行，未意识到同一物品会被多次计算从而退化为完全背包",
-                    "misconceptions": ["正序与二维等价错觉"],
-                })
-            elif "必须倒序遍历" in prompt:
-                return json.dumps({
-                    "result": "correct",
-                    "score": 1.0,
-                    "dimension": "transfer",
-                    "missing": ["reverse_iteration_order", "unbounded_knapsack_hazard"],
-                    "diagnosis": "完全透彻理解一维数组旧值保护与完全背包退化机理",
-                    "misconceptions": [],
-                })
-            raise ValueError(f"测试 Evaluator 未覆盖的 Prompt: {prompt[:100]}...")
-
         q1 = Question(
             question_id="knapsack.q01",
             knowledge_id=self.k_state_def,
@@ -126,27 +96,33 @@ class TestGoldenDemoKnapsack(unittest.TestCase):
             expected_points=["前 i 个物品", "容量为 j", "最大价值"],
         )
         user_answer_1 = "dp[i][j] 表示只考虑前 i 个物品，背包容量为 j 时的最大总价值。"
-        # 真实走 AssessmentAdapter -> LLM -> Validator 流水线
-        assess_1 = AssessmentAdapter.evaluate(q1, user_answer_1, llm_caller=mock_llm_evaluator)
 
-        att_1 = Attempt(
-            attempt_id="att_001",
-            session_id="sess_01",
-            timestamp="2026-09-30T10:00:00+00:00",
-            knowledge_id=self.k_state_def,
-            question_id=q1.question_id,
-            question_type=q1.question_type,
+        # 当前 Agent 执行认知诊断，产出 Assessment 契约数据
+        agent_assessment_1 = {
+            "result": "correct",
+            "score": 1.0,
+            "dimension": "recall",
+            "missing": [],
+            "diagnosis": "精准给出状态定义与容量约束限制",
+            "misconceptions": [],
+        }
+
+        # Agent 调用 Runtime 原子接口
+        res_1 = self.runtime.submit_assessment(
+            session_id=session_id_1,
+            question=q1,
             user_answer=user_answer_1,
-            assessment=assess_1,
-            evaluator={"type": "llm", "model": "gemini-2.5-pro", "rubric_version": "v1.0"},
+            assessment=agent_assessment_1,
         )
-        st1, delta1 = self.runtime.record_attempt(att_1)
-        self.assertEqual(st1.attempt_count, 1)
-        self.assertGreater(st1.recall, 0.40)
+
+        st1 = res_1["effective_state"]
+        delta1 = res_1["delta"]
+        self.assertEqual(st1["attempt_count"], 1)
+        self.assertGreater(st1["recall"], 0.40)
         self.assertEqual(delta1["status_after"], "LEARNING")
 
         # -------------------------------------------------------------
-        # Phase C: 用户开始第二题 (一维空间压缩陷阱) -> 答错 / 暴露盲区
+        # Phase C: 用户回答第二题 (一维空间压缩陷阱) -> 答错 / 暴露盲区
         # -------------------------------------------------------------
         q2 = Question(
             question_id="knapsack.q02",
@@ -157,35 +133,43 @@ class TestGoldenDemoKnapsack(unittest.TestCase):
             expected_points=["完全背包", "同一物品被重复放入", "使用本轮新值"],
         )
         user_answer_2 = "正序就行吧，从 0 遍历到 V，应该更符合直觉。"
-        # 真实走 AssessmentAdapter -> LLM -> Validator 流水线
-        assess_2 = AssessmentAdapter.evaluate(q2, user_answer_2, llm_caller=mock_llm_evaluator)
 
-        att_2 = Attempt(
-            attempt_id="att_002",
-            session_id="sess_01",
-            timestamp="2026-09-30T10:15:00+00:00",
-            knowledge_id=self.k_space_opt,
-            question_id=q2.question_id,
-            question_type=q2.question_type,
+        # Agent 进行诊断：即便 Agent 笔误返回了其他维度，Runtime 必须强制继承 q2.dimension ("transfer")
+        agent_assessment_2 = {
+            "result": "wrong",
+            "score": 0.0,
+            "dimension": "recall",  # Agent 笔误，Runtime 会强制矫正为 transfer
+            "missing": ["reverse_iteration_order", "unbounded_knapsack_hazard"],
+            "diagnosis": "误以为正序可行，未意识到同一物品会被多次计算从而退化为完全背包",
+            "misconceptions": ["正序与二维等价错觉"],
+        }
+
+        res_2 = self.runtime.submit_assessment(
+            session_id=session_id_1,
+            question=q2,
             user_answer=user_answer_2,
-            assessment=assess_2,
-            evaluator={"type": "llm", "model": "gemini-2.5-pro", "rubric_version": "v1.0"},
+            assessment=agent_assessment_2,
         )
-        st2, delta2 = self.runtime.record_attempt(att_2)
-        self.assertEqual(st2.attempt_count, 1)
-        self.assertEqual(st2.correct_count, 0)
-        self.assertIn("reverse_iteration_order", st2.current_weaknesses)
+
+        st2 = res_2["effective_state"]
+        self.assertEqual(st2["attempt_count"], 1)
+        self.assertEqual(st2["correct_count"], 0)
+        self.assertEqual(res_2["dimension"], "transfer")  # 验证强制继承成功
+
+        # 核心防污染断言：current_weaknesses 严格只收纳标签 ID，绝无 diagnosis 句子
+        self.assertIn("reverse_iteration_order", st2["current_weaknesses"])
+        self.assertIn("unbounded_knapsack_hazard", st2["current_weaknesses"])
+        self.assertIn("正序与二维等价错觉", st2["current_weaknesses"])
+        self.assertNotIn("误以为正序可行，未意识到同一物品会被多次计算从而退化为完全背包", st2["current_weaknesses"])
 
         # -------------------------------------------------------------
-        # Phase D: 第二天开启新 Session (Session 2) —— 状态注水验证
+        # Phase D: 第二天开启新 Session (Session 2) —— 状态注水与靶向验证
         # -------------------------------------------------------------
-        # Agent 运行 learnforge context algo.dp.knapsack_01
-        ctx_session_2 = self.runtime.get_topic_context(self.topic_id)
+        sess_2 = self.runtime.start_session(self.topic_id)
+        ctx_session_2 = sess_2["context"]
 
-        # 验证系统“记得昨天学到了哪里”
         self.assertEqual(ctx_session_2["overall_status"], "LEARNING")
         self.assertIn("reverse_iteration_order", ctx_session_2["current_weaknesses"])
-        self.assertIn("unbounded_knapsack_hazard", ctx_session_2["current_weaknesses"])
 
         # 验证 gaps 明确抓出 space_optimization，而不再重复讲已掌握的 state_def
         gap_ids = [g["knowledge_id"] for g in ctx_session_2["gaps"]]
@@ -198,9 +182,11 @@ class TestGoldenDemoKnapsack(unittest.TestCase):
             ctx_session_2["recent_failures"][0]["diagnosis"],
             "误以为正序可行，未意识到同一物品会被多次计算从而退化为完全背包"
         )
+        # 验证 Session 自动给出了靶向重点
+        self.assertEqual(sess_2["recommended_focus"], self.k_space_opt)
 
         # -------------------------------------------------------------
-        # Phase E: 靶向提问与补缺 —— 用户针对弱点再次作答 -> 真实 LLM 评估 -> 成功攻克
+        # Phase E: 靶向提问与补缺 —— 用户针对弱点再次作答 -> 攻克并清除标签
         # -------------------------------------------------------------
         q3 = Question(
             question_id="knapsack.q02_retest",
@@ -215,27 +201,31 @@ class TestGoldenDemoKnapsack(unittest.TestCase):
             "相当于放入了两次或多次同一个物品，这退化成了完全背包。只有倒序遍历，计算 dp[j] 时左侧的"
             " dp[j-w[i]] 才能保持上一轮未放入该物品的旧状态。"
         )
-        # 真实走 AssessmentAdapter -> LLM -> Validator 流水线
-        assess_3 = AssessmentAdapter.evaluate(q3, user_answer_3, llm_caller=mock_llm_evaluator)
 
-        att_3 = Attempt(
-            attempt_id="att_003",
-            session_id="sess_02",
-            timestamp="2026-10-01T09:00:00+00:00",
-            knowledge_id=self.k_space_opt,
-            question_id=q3.question_id,
-            question_type=q3.question_type,
+        agent_assessment_3 = {
+            "result": "correct",
+            "score": 1.0,
+            "missing": ["reverse_iteration_order", "unbounded_knapsack_hazard"],
+            "diagnosis": "完全透彻理解一维数组旧值保护与完全背包退化机理",
+            "misconceptions": ["正序与二维等价错觉"],
+        }
+
+        res_3 = self.runtime.submit_assessment(
+            session_id=sess_2["session_id"],
+            question=q3,
             user_answer=user_answer_3,
-            assessment=assess_3,
-            evaluator={"type": "llm", "model": "gemini-2.5-pro", "rubric_version": "v1.0"},
+            assessment=agent_assessment_3,
         )
-        st3, delta3 = self.runtime.record_attempt(att_3)
 
-        # 弱点被成功消除
-        self.assertNotIn("reverse_iteration_order", st3.current_weaknesses)
-        self.assertNotIn("unbounded_knapsack_hazard", st3.current_weaknesses)
-        self.assertEqual(st3.correct_count, 1)
-        self.assertGreater(st3.transfer, 0.30)
+        st3 = res_3["effective_state"]
+        delta3 = res_3["delta"]
+
+        # 弱点标签被彻底、干净地消除
+        self.assertNotIn("reverse_iteration_order", st3["current_weaknesses"])
+        self.assertNotIn("unbounded_knapsack_hazard", st3["current_weaknesses"])
+        self.assertNotIn("正序与二维等价错觉", st3["current_weaknesses"])
+        self.assertEqual(st3["correct_count"], 1)
+        self.assertGreater(st3["transfer"], 0.30)
         self.assertGreater(delta3["delta"]["transfer"], 0.25)
 
         # -------------------------------------------------------------

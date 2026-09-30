@@ -117,30 +117,64 @@ integration_strategy:
 
 ---
 
-## 🧠 State Hydration Protocol (状态注水协议)
+---
 
-当用户发起学习互动（例如“继续学习 0-1 背包”或“复习昨天讲的 TCP 三次握手”）时，AI **严禁只机械阅读静态 Markdown 笔记**，必须先执行状态注水，实现真正的状态自适应：
+## 🧠 Interactive Learning Session Protocol (交互式学习会话与评估契约协议)
+
+### 1. 核心架构边界铁律
+- **当前宿主 Agent (大模型)**：作为唯一的**认知引擎 (Cognitive Engine)**，负责阅读知识、教学讲解、针对性出题、理解用户回答并产出结构化诊断。
+- **LearnForge Skill**：作为**学习编排协议 (Orchestration Protocol)**，规范 Agent 交互流程与评估数据契约。
+- **LearnForge Runtime**：作为**持久化状态引擎 (State Engine)**，纯 Python 确定性运算，管理 `attempts.jsonl` 不可变事实源与 BKT-lite 三维状态机。
+- **Obsidian Vault**：作为**知识资产中心 (Knowledge Assets)**，承载 Markdown、证据切片与 `_LearnForge/`。
+
+---
+
+### 2. 交互式学习会话完整闭环流水线
+
+当用户发起学习互动（如“继续学习 0-1 背包”或“复习 TCP 三次握手”）时，AI **严禁只机械翻阅静态 Markdown 笔记**，必须严格遵循以下 Session 闭环：
 
 ```text
-用户发起："继续学习 TCP 三次握手"
+用户发起："继续学习 0-1 背包"
              ↓
-1. 执行 CLI 提取当前学习者最小上下文:
-   python learnforge.py context "net.tcp.handshake" --vault "<vault-dir>"
+[Step 1: Session Start 会话启动与注水]
+Agent 执行 CLI 开启会话:
+python learnforge.py session start "algo.dp.knapsack_01" --vault "<vault-dir>"
+Runtime 返回:
+  - session_id: "sess_20260930_120000_abc123"
+  - context: 动态衰减后的有效状态 (known, gaps, unseen, weaknesses)
+  - recommended_focus: 推荐优先攻克的知识点 (如: 一维空间压缩倒序)
+  - next_action: 明确教学行动指引 (如: "针对薄弱点进行变式场景与迁移挑战")
              ↓
-2. 注入结构化 LearnerContext:
-   - target_topic: "net.tcp.handshake"
-   - overall_status: "LEARNING"
-   - known: 已经达到 STABLE 的知识点 (跳过初级概念灌输)
-   - gaps: 当前薄弱点 (如: lf.net.tcp.syn_flood_defense, recall: 0.45)
-   - current_weaknesses: ["半连接队列溢出", "SYN Cookie 原理"]
-   - recent_failures: 上次答错的题型与诊断
+[Step 2: Agent 靶向出题]
+Agent 结合 Context 与 next_action，生成一道高质量针对性考题（概念辨识 / 主动回忆 / 变式场景），向用户提问
              ↓
-3. AI 自适应生成交互:
-   - 避免从零背诵定义，直接针对上一次的未掌握点发起 Targeted Recall 或变式挑战
+[Step 3: 用户自然语言作答]
+用户在对话框中用自然语言给出解释、代码或推导
              ↓
-4. 用户作答后即时记录闭环:
-   python learnforge.py record "<attempt-json>" --vault "<vault-dir>"
+[Step 4: Agent 认知评估 (Cognitive Assessment)]
+Agent 阅读用户答案，按照评估契约生成结构化 Assessment JSON:
+{
+  "result": "correct" | "partial" | "wrong",
+  "score": 0.0 到 1.0 之间的有限浮点数,
+  "missing": ["未掌握的考点标签ID"],
+  "misconceptions": ["暴露的误区标签ID"],
+  "diagnosis": "对回答中核心误区或精辟点的自然语言诊断"
+}
              ↓
-   返回 Delta 增量与最新状态，完成跨 Session 状态继承！
+[Step 5: Session Submit 原子状态更新]
+Agent 执行 CLI 单步提交（Runtime 内部完成校验、维度继承、写入 Attempt 与 BKT 状态推进）:
+python learnforge.py session submit \
+  --session "<session_id>" \
+  --question "<question_json_or_file>" \
+  --answer "<user_answer_text>" \
+  --assessment "<assessment_json_or_file>" \
+  --vault "<vault-dir>"
+Runtime 返回:
+  - delta: 各维度掌握度变化 (recognition, recall, transfer 增减)
+  - effective_state: 最新有效状态 (UNSEEN / LEARNING / STABLE)
+             ↓
+[Step 6: Agent 教学反馈与持续递进]
+Agent 向用户呈现判卷诊断、解释技术盲区并根据最新 Delta 决定下一题或圆满通关！
 ```
+
 

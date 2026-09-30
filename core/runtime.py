@@ -514,8 +514,17 @@ class Runtime:
         unseen = ctx.get("unseen", [])
 
         if gaps:
-            target_kid = gaps[0]["knowledge_id"]
-            if gaps[0].get("recall", 0.0) < 0.70:
+            # 优先推荐有活跃误区/弱点标签 (weaknesses) 或掌握度较低的薄弱项
+            sorted_gaps = sorted(
+                gaps,
+                key=lambda g: (
+                    0 if g.get("weaknesses") else 1,
+                    min(g.get("recall", 0.0), g.get("transfer", 0.0)),
+                ),
+            )
+            target_gap = sorted_gaps[0]
+            target_kid = target_gap["knowledge_id"]
+            if target_gap.get("recall", 0.0) < 0.70:
                 rec_dim = "recall"
                 rec_action = f"针对薄弱点 [{target_kid}] 进行主动回忆与核心推导"
             else:
@@ -540,31 +549,28 @@ class Runtime:
             "next_action": rec_action,
         }
 
-    def submit_answer(
+    def submit_assessment(
         self,
         session_id: str,
         question: Question,
         user_answer: str,
-        llm_caller: Optional[Callable[[str], str]] = None,
+        assessment: Union[str, Dict[str, Any], Assessment],
         evaluator_meta: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        原子闭环提交与评估：
-          User Answer -> AssessmentAdapter (强制继承题型维度) -> AssessmentValidator (拦截 NaN/1.37)
-          -> 生成唯一 Attempt -> 写入 attempts.jsonl -> StateEngine.update -> 导出 state.json
-          -> 同步 runtime.db -> 返回增量 Delta 与最新掌握度
+        原子闭环提交 Agent 认知评估结果：
+          Agent Assessment -> AssessmentAdapter.process_agent_assessment(question, assessment)
+          (刚性校验：维度客观继承、NaN/Inf拦截、0.0~1.0数值边界、评分一致性)
+          -> 构造唯一不可变 Attempt -> 追加 attempts.jsonl -> StateEngine.update
+          -> 原子写回 state.json 与 runtime.db -> 返回最新有效状态与 Delta
         """
-        # 1. 评估与校验
-        assessment = AssessmentAdapter.evaluate(question, user_answer, llm_caller=llm_caller)
+        # 1. 契约校验与客观维度继承
+        validated_assessment = AssessmentAdapter.process_agent_assessment(question, assessment)
 
         # 2. 构造唯一不可变 Attempt
         now_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
         attempt_id = f"att_{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-        eval_meta = evaluator_meta or (
-            {"type": "llm", "model": "connected_llm", "rubric_version": "v1.0"}
-            if llm_caller else
-            {"type": "heuristic", "model": "offline_rules", "rubric_version": "v1.0"}
-        )
+        eval_meta = evaluator_meta or {"type": "agent", "model": "current_host", "rubric_version": "v1.0"}
 
         attempt = Attempt(
             attempt_id=attempt_id,
@@ -574,7 +580,7 @@ class Runtime:
             question_id=question.question_id,
             question_type=question.question_type,
             user_answer=user_answer,
-            assessment=assessment,
+            assessment=validated_assessment,
             evaluator=eval_meta,
         )
 
@@ -590,7 +596,27 @@ class Runtime:
             "attempt_id": attempt_id,
             "knowledge_id": question.knowledge_id,
             "dimension": question.dimension,
-            "assessment": assessment.to_dict(),
+            "assessment": validated_assessment.to_dict(),
             "delta": delta,
             "effective_state": effective.to_dict(),
         }
+
+    def submit_answer(
+        self,
+        session_id: str,
+        question: Question,
+        user_answer: str,
+        assessment: Optional[Union[str, Dict[str, Any], Assessment]] = None,
+        llm_caller: Optional[Callable[[str], str]] = None,
+        evaluator_meta: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """向后兼容的 submit_answer 包装器。优先使用 Agent Assessment，缺省时支持离线启发式评估。"""
+        if assessment is None:
+            assessment = AssessmentAdapter.offline_heuristic_evaluate(question, user_answer)
+        return self.submit_assessment(
+            session_id=session_id,
+            question=question,
+            user_answer=user_answer,
+            assessment=assessment,
+            evaluator_meta=evaluator_meta,
+        )
