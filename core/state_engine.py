@@ -72,7 +72,16 @@ class StateEngine:
         state.recognition = max(cls.P_MIN, round(state.recognition * decay_rec, 4))
         state.recall = max(cls.P_MIN, round(state.recall * decay_rcl, 4))
         state.transfer = max(cls.P_MIN, round(state.transfer * decay_trf, 4))
+        state.status = cls._compute_status(state)
         return state
+
+    @classmethod
+    def effective_state(cls, stored_state: LearnerState, current_time_str: Optional[str] = None) -> LearnerState:
+        """克隆并计算指定时间点的有效掌握度状态（投影衰减与有效状态重算，不修改存储原对象）。"""
+        clone = LearnerState.from_dict(stored_state.to_dict())
+        if current_time_str:
+            return cls.apply_decay(clone, current_time_str)
+        return clone
 
     @classmethod
     def _bkt_posterior(cls, p_prior: float, score: float) -> float:

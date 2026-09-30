@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 
 from core.entities import Assessment, Attempt, KnowledgeItem, Question
+from core.evaluator import AssessmentAdapter
 from core.runtime import Runtime
 from core.state_engine import StateEngine
 
@@ -83,23 +84,51 @@ class TestGoldenDemoKnapsack(unittest.TestCase):
         self.assertEqual(ctx_session_1["gaps"], [])
 
         # -------------------------------------------------------------
-        # Phase B: 用户开始第一题 (状态定义) -> 答对
+        # Phase B: 用户开始第一题 (状态定义) -> 真实自然语言回答 -> LLM 评分 -> StateEngine
         # -------------------------------------------------------------
+        def mock_llm_evaluator(prompt: str) -> str:
+            """模拟 LLM 阅读 Prompt 并输出结构化 JSON 评估。"""
+            if "只考虑前 i 个物品" in prompt:
+                return json.dumps({
+                    "result": "correct",
+                    "score": 1.0,
+                    "dimension": "recall",
+                    "missing": [],
+                    "diagnosis": "精准给出状态定义与容量约束限制",
+                    "misconceptions": [],
+                })
+            elif "从 0 遍历到 V" in prompt:
+                return json.dumps({
+                    "result": "wrong",
+                    "score": 0.0,
+                    "dimension": "transfer",
+                    "missing": ["reverse_iteration_order", "unbounded_knapsack_hazard"],
+                    "diagnosis": "误以为正序可行，未意识到同一物品会被多次计算从而退化为完全背包",
+                    "misconceptions": ["正序与二维等价错觉"],
+                })
+            elif "必须倒序遍历" in prompt:
+                return json.dumps({
+                    "result": "correct",
+                    "score": 1.0,
+                    "dimension": "transfer",
+                    "missing": ["reverse_iteration_order", "unbounded_knapsack_hazard"],
+                    "diagnosis": "完全透彻理解一维数组旧值保护与完全背包退化机理",
+                    "misconceptions": [],
+                })
+            raise ValueError(f"测试 Evaluator 未覆盖的 Prompt: {prompt[:100]}...")
+
         q1 = Question(
             question_id="knapsack.q01",
             knowledge_id=self.k_state_def,
             dimension="recall",
             question_type="concept",
             prompt="请写出 0-1 背包 dp[i][j] 的状态定义与物理意义。",
+            expected_points=["前 i 个物品", "容量为 j", "最大价值"],
         )
         user_answer_1 = "dp[i][j] 表示只考虑前 i 个物品，背包容量为 j 时的最大总价值。"
-        assess_1 = Assessment(
-            result="correct",
-            score=1.0,
-            dimension="recall",
-            missing=[],
-            diagnosis="精准给出状态定义与容量约束限制",
-        )
+        # 真实走 AssessmentAdapter -> LLM -> Validator 流水线
+        assess_1 = AssessmentAdapter.evaluate(q1, user_answer_1, llm_caller=mock_llm_evaluator)
+
         att_1 = Attempt(
             attempt_id="att_001",
             session_id="sess_01",
@@ -125,15 +154,12 @@ class TestGoldenDemoKnapsack(unittest.TestCase):
             dimension="transfer",
             question_type="scenario",
             prompt="将二维表格压缩为一维数组 dp[j] 时，内层对容量 j 的遍历为什么不能正序？如果正序会发生什么？",
+            expected_points=["完全背包", "同一物品被重复放入", "使用本轮新值"],
         )
         user_answer_2 = "正序就行吧，从 0 遍历到 V，应该更符合直觉。"
-        assess_2 = Assessment(
-            result="wrong",
-            score=0.0,
-            dimension="transfer",
-            missing=["reverse_iteration_order", "unbounded_knapsack_hazard"],
-            diagnosis="误以为正序可行，未意识到同一物品会被多次计算从而退化为完全背包",
-        )
+        # 真实走 AssessmentAdapter -> LLM -> Validator 流水线
+        assess_2 = AssessmentAdapter.evaluate(q2, user_answer_2, llm_caller=mock_llm_evaluator)
+
         att_2 = Attempt(
             attempt_id="att_002",
             session_id="sess_01",
@@ -174,27 +200,31 @@ class TestGoldenDemoKnapsack(unittest.TestCase):
         )
 
         # -------------------------------------------------------------
-        # Phase E: 靶向提问与补缺 —— 用户针对弱点再次作答 -> 成功攻克
+        # Phase E: 靶向提问与补缺 —— 用户针对弱点再次作答 -> 真实 LLM 评估 -> 成功攻克
         # -------------------------------------------------------------
+        q3 = Question(
+            question_id="knapsack.q02_retest",
+            knowledge_id=self.k_space_opt,
+            dimension="transfer",
+            question_type="derivation",
+            prompt="请推导一维 DP 中为什么要倒序遍历 j 从 V 到 w[i]？",
+            expected_points=["必须倒序遍历", "完全背包", "旧状态"],
+        )
         user_answer_3 = (
             "必须倒序遍历！如果正序遍历，计算 dp[j] 时所需要的 dp[j-w[i]] 已经在当前轮次被修改过了，"
             "相当于放入了两次或多次同一个物品，这退化成了完全背包。只有倒序遍历，计算 dp[j] 时左侧的"
             " dp[j-w[i]] 才能保持上一轮未放入该物品的旧状态。"
         )
-        assess_3 = Assessment(
-            result="correct",
-            score=1.0,
-            dimension="transfer",
-            missing=["reverse_iteration_order", "unbounded_knapsack_hazard"],
-            diagnosis="完全透彻理解一维数组旧值保护与完全背包退化机理",
-        )
+        # 真实走 AssessmentAdapter -> LLM -> Validator 流水线
+        assess_3 = AssessmentAdapter.evaluate(q3, user_answer_3, llm_caller=mock_llm_evaluator)
+
         att_3 = Attempt(
             attempt_id="att_003",
             session_id="sess_02",
             timestamp="2026-10-01T09:00:00+00:00",
             knowledge_id=self.k_space_opt,
-            question_id="knapsack.q02_retest",
-            question_type="derivation",
+            question_id=q3.question_id,
+            question_type=q3.question_type,
             user_answer=user_answer_3,
             assessment=assess_3,
             evaluator={"type": "llm", "model": "gemini-2.5-pro", "rubric_version": "v1.0"},

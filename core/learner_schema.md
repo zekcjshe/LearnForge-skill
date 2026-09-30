@@ -137,22 +137,28 @@ _LearnForge/
 
 ---
 
-## 四、StateEngine 计算公式：BKT-lite + 时间衰减
+---
+
+## 四、StateEngine 算法：BKT-lite heuristic v1 + 时间衰减
+
+> [!NOTE] 算法定位声明
+> 本算法为 **BKT-lite 启发式工程版本 (v1.0.0)**，在经典贝叶斯知识追踪（BKT）的基础上融合了部分分线性插值、跨维度耦合（Spillover）、硬编码跃迁率与特定维度半衰期。半衰期与跃迁参数为当前产品的初始工程设定，后续版本将基于真实学习者 Attempt 数据进行拟合校准。
 
 ### 1. 三维掌握度定义
-- **`recognition` (再认)**：看到概念、术语、公式时能否辨识对错。
-- **`recall` (主动回忆与推导)**：脱水默写状态转移方程、时序或定理证明。
-- **`transfer` (迁移应用与变式)**：面对新变式场景、边界 Bug、反向逆推时的解决能力。
+- **`recognition` (再认)**：看到概念、术语、公式时能否辨识对错（初始半衰期 $H = 14$ 天）。
+- **`recall` (主动回忆与推导)**：脱水默写状态转移方程、时序或定理证明（初始半衰期 $H = 7$ 天）。
+- **`transfer` (迁移应用与变式)**：面对新变式场景、边界 Bug、反向逆推时的解决能力（初始半衰期 $H = 5$ 天）。
 
-### 2. 时间半衰期衰减 (Ebbinghaus Decay)
-对于距上次练习间隔 $\Delta t$（秒）：
-$$R(t) = \max\left(P_{\min}, R_0 \cdot 2^{-\Delta t / H}\right)$$
-- $H_{\text{recognition}} = 14 \text{ 天}$
-- $H_{\text{recall}} = 7 \text{ 天}$
-- $H_{\text{transfer}} = 5 \text{ 天}$
+### 2. 存储状态 (Stored State) 与 有效实时状态 (Effective State)
+系统区分存储快照与当前时刻的有效掌握度：
+- **`stored_state`**：上一次练习完成时落盘在 `state.json` 中的历史快照。
+- **`effective_state(now)`**：查询上下文时根据当前时间动态投影的实时状态：
+  $$P_{\text{decayed}} = \max\left(P_{\min}, P_{\text{stored}} \cdot 2^{-\Delta t / H}\right)$$
+  $$\text{effective\_status} = \text{compute\_status}(P_{\text{decayed}})$$
+  *衰减后必须即时重算 status，避免用户遗忘后系统仍将其视为 STABLE。*
 
 ### 3. BKT 后验概率更新
-给定做题得分 $s \in [0.0, 1.0]$，先验掌握概率 $P(L_t)$：
+给定结构化评估得分 $s \in [0.0, 1.0]$，先验掌握概率 $P(L_t)$：
 - 正确后验：
   $$P(L | \text{correct}) = \frac{P(L_t)(1 - P_s)}{P(L_t)(1 - P_s) + (1 - P(L_t))P_g}$$
 - 错误后验：
@@ -161,7 +167,7 @@ $$R(t) = \max\left(P_{\min}, R_0 \cdot 2^{-\Delta t / H}\right)$$
   $$P_{\text{obs}} = s \cdot P(L | \text{correct}) + (1 - s) \cdot P(L | \text{wrong})$$
   $$P(L_{t+1}) = P_{\text{obs}} + (1 - P_{\text{obs}}) \cdot P_T \cdot \max(s, 0.20)$$
 
-默认参数：$P_s = 0.10, P_g = 0.20, P_T = 0.20, P_{\min} = 0.05, P_{\max} = 0.99$。
+默认工程参数：$P_s = 0.10, P_g = 0.20, P_T = 0.20, P_{\min} = 0.05, P_{\max} = 0.99$。
 
 ### 4. 状态判定规则 (Status Rules)
 - `attempt_count == 0` $\to$ **`UNSEEN`**
@@ -170,3 +176,17 @@ $$R(t) = \max\left(P_{\min}, R_0 \cdot 2^{-\Delta t / H}\right)$$
   2. $\text{transfer} \ge 0.60$
   3. 通过至少 2 种不同题型 ($\text{len}(\text{passed\_question\_types}) \ge 2$)
 - 其余情况判定为 **`LEARNING`**。
+
+---
+
+## 五、实现阶段边界诚实界定 (Phase Boundaries)
+
+| 功能点 | 当前状态 | 边界性质 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **StateEngine & 状态机** | **已实现且测试锁定** | Implementation | 纯 Python 确定性运算，Golden Vector 锁定数值回归 |
+| **不可变事实源与重放** | **已实现且测试锁定** | Implementation | `attempts.jsonl` Append-only，排重保护，坏行严格报警，重放一致性 100% |
+| **Assessment 校验与适配器** | **已实现且测试锁定** | Implementation | `AssessmentValidator` 刚性拦截越界值，`AssessmentAdapter` 支持 LLM 接入 |
+| **Evidence IR** | **Schema 阶段** | Specification | 仅建立结构化契约，未接通 `extract.py` 自动持久化链路 |
+| **LearningSession** | **Entity 阶段** | Specification | 数据模型已就位，完整 Session 生命周期调度留待 Phase 2 |
+| **State Hydration Protocol** | **Prompt-level Protocol** | Specification | 在 `SKILL.md` 规范 Agent 行为，尚未实现 Runtime 级硬性 API 拦截 |
+

@@ -207,10 +207,107 @@ class TestRuntime(unittest.TestCase):
         ret = cli_main(["--vault", str(self.vault_path), "state", self.topic_id, "--json"])
         self.assertEqual(ret, 0)
 
-        # CLI: replay
-        ret = cli_main(["--vault", str(self.vault_path), "replay"])
-        self.assertEqual(ret, 0)
+    def test_record_attempt_when_snapshot_corrupted(self):
+        """Bug 1 专项测试：当快照损坏时，record_attempt 绝不能将当前 attempt 计算两遍。"""
+        # 1. 产生已有历史 att_0
+        att_0 = Attempt(
+            attempt_id="att_0",
+            session_id="s1",
+            timestamp="2026-09-30T10:00:00+00:00",
+            knowledge_id=self.kid,
+            question_id="q0",
+            question_type="concept",
+            user_answer="ans 0",
+            assessment=Assessment(result="correct", score=1.0, dimension="recall"),
+        )
+        self.runtime.record_attempt(att_0)
+
+        # 2. 故意损坏 state.json
+        self.runtime.state_path.write_text("{CORRUPTED_JSON", encoding="utf-8")
+
+        # 3. 记录新的 att_1
+        att_1 = Attempt(
+            attempt_id="att_1",
+            session_id="s1",
+            timestamp="2026-09-30T10:10:00+00:00",
+            knowledge_id=self.kid,
+            question_id="q1",
+            question_type="scenario",
+            user_answer="ans 1",
+            assessment=Assessment(result="correct", score=1.0, dimension="recall"),
+        )
+        st, delta = self.runtime.record_attempt(att_1)
+
+        # 核心断言：总做题次数必须是 2（att_0 和 att_1 各一次），绝不能是 3！
+        self.assertEqual(st.attempt_count, 2)
+        self.assertEqual(st.correct_count, 2)
+
+    def test_duplicate_attempt_rejected(self):
+        """Bug 2 专项测试：重复的 attempt_id 必须被立即拒绝，杜绝事实源与索引不一致。"""
+        att = Attempt(
+            attempt_id="att_unique_01",
+            session_id="s1",
+            timestamp="2026-09-30T10:00:00+00:00",
+            knowledge_id=self.kid,
+            question_id="q1",
+            question_type="concept",
+            user_answer="ans 1",
+            assessment=Assessment(result="correct", score=1.0, dimension="recall"),
+        )
+        self.runtime.record_attempt(att)
+
+        # 再次尝试记录相同 attempt_id -> 必须抛出 ValueError
+        with self.assertRaises(ValueError) as ctx:
+            self.runtime.record_attempt(att)
+        self.assertIn("重复的 attempt_id 被拒绝", str(ctx.exception))
+
+    def test_corrupt_jsonl_strict_handling(self):
+        """Bug 4 专项测试：attempts.jsonl 坏行不得静默忽略。"""
+        # 手工写入一行损坏的非 JSON 内容
+        with open(self.runtime.attempts_path, "w", encoding="utf-8") as f:
+            f.write("VALID_JSON_SHOULD_BE_HERE_BUT_NOT\n")
+
+        # 严格模式下必须抛出 RuntimeError 报警
+        with self.assertRaises(RuntimeError) as ctx:
+            self.runtime.load_attempts(strict=True)
+        self.assertIn("损坏", str(ctx.exception))
+
+        # 非严格模式下隔离至 attempts.corrupted.jsonl
+        attempts = self.runtime.load_attempts(strict=False)
+        self.assertEqual(len(attempts), 0)
+        corrupt_log = self.runtime.learner_dir / "attempts.corrupted.jsonl"
+        self.assertTrue(corrupt_log.exists())
+
+    def test_replay_incremental_consistency(self):
+        """验证增量执行 record 与全量 replay 得到的最终状态完全一致。"""
+        for i in range(4):
+            att = Attempt(
+                attempt_id=f"att_cons_{i}",
+                session_id="s_cons",
+                timestamp=f"2026-09-30T10:{i*15:02d}:00+00:00",
+                knowledge_id=self.kid,
+                question_id=f"q_{i}",
+                question_type="concept" if i % 2 == 0 else "scenario",
+                user_answer=f"ans {i}",
+                assessment=Assessment(
+                    result="correct" if i != 1 else "wrong",
+                    score=1.0 if i != 1 else 0.0,
+                    dimension="recall" if i < 2 else "transfer",
+                ),
+            )
+            self.runtime.record_attempt(att)
+
+        incremental_state = self.runtime.load_all_states()[self.kid]
+        replayed_states = self.runtime.replay_all()
+        replayed_state = replayed_states[self.kid]
+
+        self.assertEqual(incremental_state.recall, replayed_state.recall)
+        self.assertEqual(incremental_state.transfer, replayed_state.transfer)
+        self.assertEqual(incremental_state.recognition, replayed_state.recognition)
+        self.assertEqual(incremental_state.attempt_count, replayed_state.attempt_count)
+        self.assertEqual(incremental_state.status, replayed_state.status)
 
 
 if __name__ == "__main__":
     unittest.main()
+

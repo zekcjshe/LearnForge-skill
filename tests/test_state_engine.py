@@ -154,6 +154,65 @@ class TestStateEngine(unittest.TestCase):
         self.assertEqual(st1.status, st2.status)
         self.assertEqual(st1.attempt_count, st2.attempt_count)
 
+    def test_decay_recomputes_status(self):
+        # 构造一个处于 STABLE 状态的记录
+        state = LearnerState(
+            knowledge_id=self.kid,
+            recognition=0.85,
+            recall=0.80,
+            transfer=0.70,
+            attempt_count=5,
+            correct_count=5,
+            status="STABLE",
+            last_attempt_at="2026-09-01T10:00:00+00:00",
+            passed_question_types=["concept", "scenario"],
+        )
+        self.assertEqual(state.status, "STABLE")
+
+        # 过去 20 天，recall 经过近 3 个半衰期，必然跌破 0.75 门禁
+        t_future = "2026-09-21T10:00:00+00:00"
+        effective = StateEngine.effective_state(state, current_time_str=t_future)
+
+        self.assertLess(effective.recall, StateEngine.STABLE_RECALL_THRESHOLD)
+        # 核心断言：衰减后 status 必须重新计算为 LEARNING，绝不能假装依然 STABLE
+        self.assertEqual(effective.status, "LEARNING")
+
+    def test_state_engine_golden_vectors(self):
+        """
+        锁定 StateEngine v1.0.0 的数值黄金回归向量。
+        固定输入序列 -> 固定输出数值（精准到 4 位小数），算法升级时用于防退化比对。
+        """
+        st = LearnerState(knowledge_id="lf.golden.vector", recognition=0.10, recall=0.10, transfer=0.10)
+
+        # 1. t0: recall 满分答对
+        a1 = Assessment(result="correct", score=1.0, dimension="recall", missing=[], diagnosis="ok")
+        st, _ = StateEngine.update(st, a1, timestamp="2026-09-01T10:00:00+00:00", question_type="concept")
+        self.assertEqual(st.recall, 0.4667)
+        self.assertEqual(st.recognition, 0.2467)
+        self.assertEqual(st.transfer, 0.1000)
+        self.assertEqual(st.status, "LEARNING")
+
+        # 2. t1: 1天后 transfer 答错 (score=0.0)
+        a2 = Assessment(result="wrong", score=0.0, dimension="transfer", missing=["edge_case"], diagnosis="fail")
+        st, _ = StateEngine.update(st, a2, timestamp="2026-09-02T10:00:00+00:00", question_type="scenario")
+        # 1 天衰减 + transfer 做错后验
+        self.assertEqual(st.transfer, 0.0513)
+        self.assertEqual(st.attempt_count, 2)
+        self.assertEqual(st.correct_count, 1)
+
+        # 3. t2: 3天后 recall 部分分 (score=0.5)
+        a3 = Assessment(result="partial", score=0.5, dimension="recall", missing=["details"], diagnosis="partial")
+        st, _ = StateEngine.update(st, a3, timestamp="2026-09-05T10:00:00+00:00", question_type="derivation")
+        self.assertEqual(st.attempt_count, 3)
+        self.assertIn("edge_case", st.current_weaknesses)
+        self.assertIn("details", st.current_weaknesses)
+        self.assertEqual(st.status, "LEARNING")
+
+        # 锁定最终向量数值（版本 v1.0.0 回归锁）
+        self.assertEqual(round(st.recognition, 4), 0.2024)
+        self.assertEqual(round(st.recall, 4), 0.4273)
+        self.assertEqual(round(st.transfer, 4), 0.0500)
+
     def test_algorithm_version(self):
         self.assertEqual(StateEngine.ALGORITHM, "bkt-lite")
         self.assertEqual(StateEngine.ALGORITHM_VERSION, "v1.0.0")
@@ -161,3 +220,4 @@ class TestStateEngine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

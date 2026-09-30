@@ -96,6 +96,28 @@ def cmd_replay(args: argparse.Namespace, runtime: Runtime) -> int:
     return 0
 
 
+def cmd_evaluate(args: argparse.Namespace, runtime: Runtime) -> int:
+    from core.entities import Question
+    from core.evaluator import AssessmentAdapter
+
+    q_input = args.question
+    if Path(q_input).exists():
+        q_raw = Path(q_input).read_text(encoding="utf-8")
+    else:
+        q_raw = q_input
+
+    try:
+        q_dict = json.loads(q_raw)
+        question = Question.from_dict(q_dict)
+    except Exception as e:
+        print(f"[ERROR] 解析 Question 失败: {e}", file=sys.stderr)
+        return 1
+
+    assess = AssessmentAdapter.evaluate(question, args.answer)
+    print(json.dumps(assess.to_dict(), ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="learnforge",
@@ -124,6 +146,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     # replay
     p_replay = subparsers.add_parser("replay", help="从 attempts.jsonl 全量重放重建状态快照")
     p_replay.set_defaults(func=cmd_replay)
+
+    # evaluate
+    p_eval = subparsers.add_parser("evaluate", help="对用户自然语言回答执行结构化判卷并输出校验后的 Assessment")
+    p_eval.add_argument("--question", required=True, help="试题 JSON 或试题定义文件")
+    p_eval.add_argument("--answer", required=True, help="用户自然语言回答文本")
+    p_eval.set_defaults(func=cmd_evaluate)
 
     parsed = parser.parse_args(argv)
     runtime = Runtime(vault_path=parsed.vault)

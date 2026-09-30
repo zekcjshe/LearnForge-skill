@@ -194,45 +194,85 @@ class Runtime:
         temp_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         temp_file.replace(self.state_path)
 
-    def load_attempts(self) -> List[Attempt]:
-        """读取所有不可变 Attempt 历史事件。"""
+    def has_attempt_id(self, attempt_id: str) -> bool:
+        """检查指定 attempt_id 是否已存在。"""
+        if self.db_path.exists():
+            try:
+                with self._db() as conn:
+                    cur = conn.cursor()
+                    cur.execute("SELECT 1 FROM attempts WHERE attempt_id = ?", (attempt_id,))
+                    if cur.fetchone():
+                        return True
+            except Exception:
+                pass
+        if self.attempts_path.exists():
+            with open(self.attempts_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                        if data.get("attempt_id") == attempt_id:
+                            return True
+                    except Exception:
+                        continue
+        return False
+
+    def load_attempts(self, strict: bool = True) -> List[Attempt]:
+        """
+        读取所有不可变 Attempt 历史事件。
+        严格模式 (strict=True)：若发现坏行直接抛出异常报警，防止假装没发生；
+        非严格模式 (strict=False)：将坏行隔离至 attempts.corrupted.jsonl。
+        """
         if not self.attempts_path.exists():
             return []
         attempts = []
         with open(self.attempts_path, "r", encoding="utf-8") as f:
-            for line in f:
+            for line_num, line in enumerate(f, start=1):
                 line = line.strip()
                 if not line:
                     continue
                 try:
                     data = json.loads(line)
                     attempts.append(Attempt.from_dict(data))
-                except Exception:
-                    continue
+                except Exception as e:
+                    err_msg = f"Attempt 事实源日志第 {line_num} 行损坏: {e} (内容: {line[:50]}...)"
+                    if strict:
+                        raise RuntimeError(err_msg)
+                    else:
+                        corrupt_log = self.learner_dir / "attempts.corrupted.jsonl"
+                        with open(corrupt_log, "a", encoding="utf-8") as cf:
+                            cf.write(json.dumps({"line": line_num, "error": str(e), "raw": line}, ensure_ascii=False) + "\n")
         return attempts
 
     def record_attempt(self, attempt: Attempt) -> Tuple[LearnerState, Dict[str, Any]]:
         """
         核心作答记录流程：
-          1. Append-only 追加写入 attempts.jsonl
-          2. 加载当前状态快照（冷启动时初始化）
-          3. StateEngine 确定性计算新状态与 Delta
-          4. 写入 state.json 快照
-          5. 写入 SQLite 索引 (runtime.db)
+          1. 杜绝重复：遇相同 attempt_id 立即拒绝，维护不可变日志与索引一致性
+          2. 加载当前状态快照（若快照损坏，此时仅重放历史记录，避免双重计算）
+          3. Append-only 追加写入 attempts.jsonl
+          4. StateEngine 确定性计算新状态与 Delta
+          5. 写入 state.json 快照
+          6. 写入 SQLite 索引 (runtime.db)
         """
-        # 1. Append-only 写入日志
-        attempt_line = json.dumps(attempt.to_dict(), ensure_ascii=False)
-        with open(self.attempts_path, "a", encoding="utf-8") as f:
-            f.write(attempt_line + "\n")
+        # 1. 检查重复 ID
+        if self.has_attempt_id(attempt.attempt_id):
+            raise ValueError(f"重复的 attempt_id 被拒绝: {attempt.attempt_id}")
 
-        # 2. 获取旧状态
+        # 2. 获取旧状态（必须在追加日志之前，防止快照损坏时 replay 将当前 attempt 算两遍）
         all_states = self.load_all_states()
         kid = attempt.knowledge_id
         if kid not in all_states:
             all_states[kid] = LearnerState(knowledge_id=kid)
         state = all_states[kid]
 
-        # 3. StateEngine 计算状态增量
+        # 3. Append-only 写入日志
+        attempt_line = json.dumps(attempt.to_dict(), ensure_ascii=False)
+        with open(self.attempts_path, "a", encoding="utf-8") as f:
+            f.write(attempt_line + "\n")
+
+        # 4. StateEngine 计算状态增量
         new_state, delta_info = StateEngine.update(
             state=state,
             assessment=attempt.assessment,
@@ -241,10 +281,10 @@ class Runtime:
         )
         all_states[kid] = new_state
 
-        # 4. 持久化 state.json
+        # 5. 持久化 state.json
         self.save_all_states(all_states)
 
-        # 5. 更新 SQLite 索引
+        # 6. 更新 SQLite 索引
         with self._db() as conn:
             conn.execute(
                 """
