@@ -1,9 +1,9 @@
 ---
-name: video2obsidian
-description: 视频知识提炼与自适应主题学习系统。支持单视频秒级脱水（字幕快车道/Whisper VAD/Token五级漏斗）与目标驱动多源横向学习（动态Learning Plan/缺口驱动检索/Learning Launchpad教学重构），输出高质量自包含 Obsidian 教学笔记，支持 Wikilinks 幂等注入、Teaching Anchor 确定性审计与质量门禁。
+name: learnforge
+description: 视频知识提炼与自适应主题学习系统 (LearnForge)。支持单视频秒级脱水（字幕快车道/Whisper VAD/Token五级漏斗）与目标驱动多源横向学习（动态Learning Plan/缺口驱动检索/Learning Launchpad教学重构），输出高质量自包含 Obsidian 教学笔记，支持 Wikilinks 幂等注入、Teaching Anchor 确定性审计与质量门禁。
 ---
 
-# LearnForge (video2obsidian): 视频证据提炼与自适应学习系统
+# LearnForge: 视频证据提炼与自适应学习系统
 
 根据用户指令意图，自动分流进入 **模式 A (单视频提炼)** 或 **模式 B (横向主题学习)**。
 底层严格遵循 [`core/teaching_base.md`](core/teaching_base.md) 通用教学五项铁律与 [`core/provenance.md`](core/provenance.md) 来源可溯性规范。
@@ -54,7 +54,7 @@ Teaching Anchor 是保留“原讲师怎么讲这个知识”的短摘录，不�
 - **署名必须与真实信源一致**：UP 主名须与 frontmatter `sources[].author` 对应。
 - **[强制] 质量门禁必须传 `--archive`**：
   ```bash
-  python "<skills-dir>/video2obsidian/validate_note.py" "note.md" --vault "<vault-dir>" --archive "transcripts/<video>_archive.json"
+  python "<skills-dir>/learnforge/validate_note.py" "note.md" --vault "<vault-dir>" --archive "transcripts/<video>_archive.json"
   ```
 
 ---
@@ -110,9 +110,9 @@ integration_strategy:
 4. **双链注入与质量门禁 (Wikify & Quality Gate)**：
    ```bash
    # 1. 术语提取 + 幂等注入（严格校验 Vault 真实存在性）
-   python "<skills-dir>/video2obsidian/wikify.py" all --vault "<vault-dir>" --terms "terms.json" --input "note.md" --output "note_final.md" --weak-links none
+   python "<skills-dir>/learnforge/wikify.py" all --vault "<vault-dir>" --terms "terms.json" --input "note.md" --output "note_final.md" --weak-links none
    # 2. 确定性质量审计（Active Recall 检验、代码与 Mermaid 检查、Wikilink 真实性、Anchor 双轨溯源与审计资产检查）
-   python "<skills-dir>/video2obsidian/validate_note.py" "note_final.md" --vault "<vault-dir>" --archive "<archive-path>" --audit "<audit-json-path>"
+   python "<skills-dir>/learnforge/validate_note.py" "note_final.md" --vault "<vault-dir>" --archive "<archive-path>" --audit "<audit-json-path>"
    ```
 
 ---
