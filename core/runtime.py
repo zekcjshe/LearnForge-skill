@@ -25,10 +25,12 @@ import datetime
 import json
 import os
 import sqlite3
+import uuid
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from core.entities import Assessment, Attempt, KnowledgeItem, LearnerState, Question
+from core.evaluator import AssessmentAdapter
 from core.state_engine import StateEngine
 
 DEFAULT_VAULT_PATH = Path(r"F:\文档\Notion_Obsidian\Notion\备考\笔记簿")
@@ -491,4 +493,104 @@ class Runtime:
             "recent_failures": recent_failures[:3],
             "last_attempt_at": latest_attempt_ts,
             "generated_at": now_str,
+        }
+
+    # =================================================================
+    # 4. Atomic Session API (Phase 1.3: 评估 -> 校验 -> 落盘 -> 状态更新原子闭环)
+    # =================================================================
+
+    def start_session(self, topic_id: str) -> Dict[str, Any]:
+        """
+        开启一个学习 Session：
+          1. 分配唯一 session_id
+          2. 注入当前时刻的有效学习者上下文 (effective_state & effective_status)
+          3. 给出基于弱点/未学考点的针对性行动指引 (next_action)
+        """
+        now = datetime.datetime.now(datetime.timezone.utc)
+        session_id = f"sess_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        ctx = self.get_topic_context(topic_id)
+
+        gaps = ctx.get("gaps", [])
+        unseen = ctx.get("unseen", [])
+
+        if gaps:
+            target_kid = gaps[0]["knowledge_id"]
+            if gaps[0].get("recall", 0.0) < 0.70:
+                rec_dim = "recall"
+                rec_action = f"针对薄弱点 [{target_kid}] 进行主动回忆与核心推导"
+            else:
+                rec_dim = "transfer"
+                rec_action = f"针对薄弱点 [{target_kid}] 进行变式场景与迁移挑战"
+        elif unseen:
+            target_kid = unseen[0]
+            rec_dim = "recognition"
+            rec_action = f"针对全新考点 [{target_kid}] 建立概念心智模型与基础辨析"
+        else:
+            target_kid = ctx.get("known", [{}])[0].get("knowledge_id", topic_id) if ctx.get("known") else topic_id
+            rec_dim = "transfer"
+            rec_action = f"所有考点均已达到 STABLE，进行综合变式演练"
+
+        return {
+            "session_id": session_id,
+            "topic_id": topic_id,
+            "started_at": now.isoformat(),
+            "context": ctx,
+            "recommended_focus": target_kid,
+            "recommended_dimension": rec_dim,
+            "next_action": rec_action,
+        }
+
+    def submit_answer(
+        self,
+        session_id: str,
+        question: Question,
+        user_answer: str,
+        llm_caller: Optional[Callable[[str], str]] = None,
+        evaluator_meta: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        原子闭环提交与评估：
+          User Answer -> AssessmentAdapter (强制继承题型维度) -> AssessmentValidator (拦截 NaN/1.37)
+          -> 生成唯一 Attempt -> 写入 attempts.jsonl -> StateEngine.update -> 导出 state.json
+          -> 同步 runtime.db -> 返回增量 Delta 与最新掌握度
+        """
+        # 1. 评估与校验
+        assessment = AssessmentAdapter.evaluate(question, user_answer, llm_caller=llm_caller)
+
+        # 2. 构造唯一不可变 Attempt
+        now_ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        attempt_id = f"att_{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        eval_meta = evaluator_meta or (
+            {"type": "llm", "model": "connected_llm", "rubric_version": "v1.0"}
+            if llm_caller else
+            {"type": "heuristic", "model": "offline_rules", "rubric_version": "v1.0"}
+        )
+
+        attempt = Attempt(
+            attempt_id=attempt_id,
+            session_id=session_id,
+            timestamp=now_ts,
+            knowledge_id=question.knowledge_id,
+            question_id=question.question_id,
+            question_type=question.question_type,
+            user_answer=user_answer,
+            assessment=assessment,
+            evaluator=eval_meta,
+        )
+
+        # 3. 确定性更新状态并落盘
+        new_state, delta = self.record_attempt(attempt)
+
+        # 4. 提取当前有效状态
+        effective = StateEngine.effective_state(new_state, current_time_str=now_ts)
+
+        return {
+            "status": "success",
+            "session_id": session_id,
+            "attempt_id": attempt_id,
+            "knowledge_id": question.knowledge_id,
+            "dimension": question.dimension,
+            "assessment": assessment.to_dict(),
+            "delta": delta,
+            "effective_state": effective.to_dict(),
         }

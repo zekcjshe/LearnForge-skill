@@ -185,18 +185,18 @@ class StateEngine:
 
         state.last_attempt_at = now_ts
 
-        # 5. 更新弱点与盲区 (Current Weaknesses)
+        # 5. 更新弱点与盲区 (Current Weaknesses: 严格仅存储结构化标签 ID，不掺杂自然语言 diagnosis)
         new_weaknesses = set(state.current_weaknesses)
         if score < 0.7:
             for item in assessment.missing:
                 new_weaknesses.add(item)
             for item in assessment.misconceptions:
                 new_weaknesses.add(item)
-            if assessment.diagnosis and assessment.diagnosis not in new_weaknesses:
-                new_weaknesses.add(assessment.diagnosis)
         else:
-            # 答对后，清除被解决的 missing 盲区
+            # 答对后，清除已攻克的 missing 与 misconceptions
             for item in assessment.missing:
+                new_weaknesses.discard(item)
+            for item in assessment.misconceptions:
                 new_weaknesses.discard(item)
 
         state.current_weaknesses = sorted(list(new_weaknesses))

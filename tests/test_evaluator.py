@@ -140,6 +140,47 @@ class TestEvaluator(unittest.TestCase):
         self.assertGreaterEqual(assess.score, 0.6)
         self.assertEqual(assess.dimension, "transfer")
 
+    def test_validator_reject_nan_score(self):
+        with self.assertRaises(AssessmentValidationError) as ctx:
+            AssessmentValidator.validate_dict({
+                "result": "correct",
+                "score": float("nan"),
+                "dimension": "recall",
+                "diagnosis": "nan test",
+            })
+        self.assertIn("有限数值", str(ctx.exception))
+
+    def test_validator_reject_inf_score(self):
+        with self.assertRaises(AssessmentValidationError) as ctx:
+            AssessmentValidator.validate_dict({
+                "result": "correct",
+                "score": float("inf"),
+                "dimension": "recall",
+                "diagnosis": "inf test",
+            })
+        self.assertIn("有限数值", str(ctx.exception))
+
+    def test_adapter_enforces_question_dimension(self):
+        """核心断言：即使 LLM 输出错误的 dimension，Assessment 必须强制继承 Question.dimension。"""
+        # question.dimension == "transfer"
+        def mock_confused_llm(prompt: str) -> str:
+            return json.dumps({
+                "result": "correct",
+                "score": 1.0,
+                "dimension": "recall",  # 模型混淆，返回了 recall
+                "missing": [],
+                "diagnosis": "ok",
+                "misconceptions": [],
+            })
+
+        assess = AssessmentAdapter.evaluate(
+            question=self.question,
+            user_answer="any answer",
+            llm_caller=mock_confused_llm,
+        )
+        # 必须被强制覆盖为 question.dimension ("transfer")
+        self.assertEqual(assess.dimension, "transfer")
+
 
 if __name__ == "__main__":
     unittest.main()

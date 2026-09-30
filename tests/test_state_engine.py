@@ -66,7 +66,7 @@ class TestStateEngine(unittest.TestCase):
         self.assertEqual(state.correct_count, 0)
         self.assertLess(state.recall, 0.10)
         self.assertIn("reverse_iteration_order", state.current_weaknesses)
-        self.assertIn("正序更新导致同一物品多次计算", state.current_weaknesses)
+        self.assertNotIn("正序更新导致同一物品多次计算", state.current_weaknesses)
         self.assertEqual(state.status, "LEARNING")
 
     def test_partial_attempt(self):

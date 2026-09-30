@@ -12,6 +12,7 @@ LearnForge 评估器适配器与校验器 (Assessment Adapter & Validator)
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any, Callable, Dict, List, Optional
 
@@ -30,7 +31,7 @@ class AssessmentValidator:
     ALLOWED_DIMENSIONS = {"recognition", "recall", "transfer"}
 
     @classmethod
-    def validate_dict(cls, data: Dict[str, Any]) -> Dict[str, Any]:
+    def validate_dict(cls, data: Dict[str, Any], expected_dimension: Optional[str] = None) -> Dict[str, Any]:
         if not isinstance(data, dict):
             raise AssessmentValidationError(f"Assessment 必须是 JSON 对象，实际收到: {type(data)}")
 
@@ -39,17 +40,24 @@ class AssessmentValidator:
         if result not in cls.ALLOWED_RESULTS:
             raise AssessmentValidationError(f"非法 result: '{result}'，必须为 {cls.ALLOWED_RESULTS}")
 
-        # 2. 得分范围检查 (必须是 0.0 ~ 1.0)
+        # 2. 得分范围检查 (必须是有限数值 0.0 ~ 1.0，严禁 NaN / Infinity)
         try:
             score = float(data.get("score"))
         except (TypeError, ValueError):
             raise AssessmentValidationError(f"score 必须为有效浮点数，实际收到: {data.get('score')}")
 
+        if not math.isfinite(score):
+            raise AssessmentValidationError(f"score 必须为有限数值，严禁 NaN 或 Infinity，实际收到: {score}")
+
         if score < 0.0 or score > 1.0:
             raise AssessmentValidationError(f"score 必须在 [0.0, 1.0] 区间内，实际收到: {score}")
 
-        # 3. 维度检查
-        dimension = str(data.get("dimension", "")).lower()
+        # 3. 维度检查与继承（考什么维度属于客观试题属性，若指定则强制继承）
+        if expected_dimension:
+            dimension = expected_dimension.lower()
+        else:
+            dimension = str(data.get("dimension", "")).lower()
+
         if dimension not in cls.ALLOWED_DIMENSIONS:
             raise AssessmentValidationError(f"非法 dimension: '{dimension}'，必须为 {cls.ALLOWED_DIMENSIONS}")
 
@@ -158,7 +166,9 @@ class AssessmentAdapter:
             # 内置轻量启发式规则判卷（用于离线/单元测试模式）
             data = cls._heuristic_evaluate(question, user_answer)
 
-        validated_data = AssessmentValidator.validate_dict(data)
+        # 核心铁律：题目考察什么维度是客观事实，强制继承 Question.dimension，杜绝模型重新定义
+        data["dimension"] = question.dimension
+        validated_data = AssessmentValidator.validate_dict(data, expected_dimension=question.dimension)
         return Assessment.from_dict(validated_data)
 
     @classmethod

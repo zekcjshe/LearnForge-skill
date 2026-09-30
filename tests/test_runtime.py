@@ -307,6 +307,66 @@ class TestRuntime(unittest.TestCase):
         self.assertEqual(incremental_state.attempt_count, replayed_state.attempt_count)
         self.assertEqual(incremental_state.status, replayed_state.status)
 
+    def test_atomic_session_lifecycle(self):
+        """Phase 1.3: 验证原子会话 start -> submit_answer 完整闭环。"""
+        # 1. Start Session
+        sess_info = self.runtime.start_session(self.topic_id)
+        session_id = sess_info["session_id"]
+        self.assertTrue(session_id.startswith("sess_"))
+        self.assertEqual(sess_info["topic_id"], self.topic_id)
+        self.assertIn("next_action", sess_info)
+
+        # 2. Atomic Submit Answer
+        from core.entities import Question
+        q = Question(
+            question_id="knapsack.q01",
+            knowledge_id=self.kid,
+            dimension="transfer",
+            question_type="scenario",
+            prompt="一维空间倒序原因？",
+            expected_points=["避免重复计算", "倒序"],
+        )
+        res = self.runtime.submit_answer(
+            session_id=session_id,
+            question=q,
+            user_answer="必须倒序，避免重复计算",
+            llm_caller=None,  # 启发式离线规则
+        )
+
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["session_id"], session_id)
+        self.assertEqual(res["dimension"], "transfer")
+        self.assertGreater(res["effective_state"]["transfer"], 0.10)
+
+        # 验证底层事实源已经自动写入
+        attempts = self.runtime.load_attempts()
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(attempts[0].session_id, session_id)
+
+    def test_session_cli_commands(self):
+        """测试 CLI 中的 session start 和 session answer 命令。"""
+        # 1. CLI session start
+        ret = cli_main(["--vault", str(self.vault_path), "session", "start", self.topic_id])
+        self.assertEqual(ret, 0)
+
+        # 2. CLI session answer
+        q_json = json.dumps({
+            "question_id": "q_cli_01",
+            "knowledge_id": self.kid,
+            "dimension": "recall",
+            "question_type": "concept",
+            "prompt": "what is knapsack?",
+            "expected_points": ["dp"],
+        })
+        ret = cli_main([
+            "--vault", str(self.vault_path),
+            "session", "answer",
+            "--session", "sess_cli_test",
+            "--question", q_json,
+            "--answer", "dp based method",
+        ])
+        self.assertEqual(ret, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
