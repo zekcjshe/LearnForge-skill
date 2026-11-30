@@ -5,7 +5,7 @@ validate_note.py — 教学重构笔记质量门禁（Quality Gate）
 
 针对 v3.0 知识工程与教学启动器标准进行确定性审计：
   1. 结构与格式完备性：Frontmatter、代码块/公式/Mermaid 闭合、Wikilinks 无嵌套破坏
-  2. 教学完备性：全篇通关目标、模块目标、闭环自测（Active Recall 3题+折叠答案）
+  2. 教学完备性：本篇目标、自测（3题+折叠答案）
   3. 来源可溯性：原片时间戳锚点、三元来源标注（[🎥 原片] / [📎 补充推导] / [⚠️ 教学解释]）
   4. 代码一致性：算法代码必须匹配时空复杂度分析
   5. Teaching Anchor 机械正确性（数量 ≤ 6，长度 ≤ 100，时间戳合法，无格式残缺，格式漂移即报错，可选 --archive 原文溯源，比对时忽略标点差异）
@@ -370,17 +370,12 @@ def validate_note(content: str, vault_root: Path | None = None, archive_text: st
         errors.append("检测到异常嵌套的 Wikilinks（如 [[[[...]]]]）")
 
     # 2. 教学完备性检查
-    has_global_goal = bool(re.search(r"🎯\s*\*\*全篇通关目标\*\*", content))
+    has_global_goal = bool(re.search(r"\*\*本篇目标\*\*", content))
     if not has_global_goal:
-        warnings.append("缺失全篇通关目标（🎯 **全篇通关目标**）")
-
-    module_goals = len(re.findall(r"🎯\s*学完你能", content))
-    module_headers = len(re.findall(r"^##\s+模块", content, re.MULTILINE))
-    if module_headers > 0 and module_goals < module_headers:
-        warnings.append(f"模块学习目标覆盖不足：共有 {module_headers} 个模块，仅检测到 {module_goals} 个模块目标")
+        warnings.append("缺失本篇目标（**本篇目标**）")
 
     # 闭环自测：精准校验是否包含至少 3 道题与配对折叠答案
-    recall_match = re.search(r"(?:##\s+.*?(?:闭环自测|自测练习|Active Recall|Post-test).*?\n)([\s\S]*?)(?=\n##\s+|\Z)", content, re.IGNORECASE)
+    recall_match = re.search(r"(?:##\s+.*?(?:自测|Active Recall|Post-test).*?\n)([\s\S]*?)(?=\n##\s+|\Z)", content, re.IGNORECASE)
     has_active_recall = bool(recall_match)
     recall_text = recall_match.group(1) if recall_match else ""
 
@@ -400,12 +395,12 @@ def validate_note(content: str, vault_root: Path | None = None, archive_text: st
     a_count = len(answers)
 
     if not has_active_recall:
-        warnings.append("缺失闭环自测（Active Recall / Post-test）模块")
+        warnings.append("缺失自测模块（标题含“自测”即可）")
     else:
         if q_count < 3:
-            warnings.append(f"闭环自测题不足 3 道（实际检测到 {q_count} 道，教学标准要求至少 3 道：概念/迁移/陷阱）")
+            warnings.append(f"自测题不足 3 道（实际检测到 {q_count} 道，至少 3 道：概念/迁移/陷阱）")
         if a_count < q_count:
-            warnings.append(f"闭环自测题与折叠答案未配对（检测到 {q_count} 道题，仅发现 {a_count} 处折叠答案）")
+            warnings.append(f"自测题与折叠答案未配对（检测到 {q_count} 道题，仅发现 {a_count} 处折叠答案）")
 
     # 3. 来源可溯性检查
     has_time_anchors = bool(re.search(r"(\[\d{1,2}:\d{2}(?::\d{2})?[^\]]*\]|[?&]t=\d+)", content))
@@ -440,6 +435,18 @@ def validate_note(content: str, vault_root: Path | None = None, archive_text: st
 
     if vault_root and vault_root.is_dir():
         valid_targets = set()
+        # 图片/视频等附件同样可被 [[...]] 或 ![[...]] 引用。只索引 .md 会把
+        # 截图笔记里的每一张图都误判成悬空链接，因此把媒体文件一并纳入。
+        media_exts = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp",
+                      ".avif", ".mp4", ".webm", ".mp3", ".wav", ".pdf"}
+        for p in vault_root.rglob("*"):
+            if not p.is_file() or p.suffix.lower() not in media_exts:
+                continue
+            if any(part.startswith(".") for part in p.parts):
+                continue
+            rel = str(p.relative_to(vault_root)).replace("\\", "/")
+            valid_targets.add(p.name)
+            valid_targets.add(rel)
         for p in vault_root.rglob("*.md"):
             if any(part.startswith(".") for part in p.parts):
                 continue
@@ -484,8 +491,6 @@ def validate_note(content: str, vault_root: Path | None = None, archive_text: st
         teach_score -= 0.25
     elif q_count < 3 or a_count < q_count:
         teach_score -= 0.15
-    if module_headers > 0 and module_goals == 0:
-        teach_score -= 0.2
     teach_score = max(0.0, teach_score)
 
     trace_score = 1.0

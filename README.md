@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚒️ LearnForge (video2obsidian)
+# ⚒️ LearnForge
 
 ### **Turn Evidence into Real Learning.**
 
@@ -24,7 +24,7 @@
 
 1. **当你面对一个复杂知识点，脑子里完全没有清晰框架时**：
    - 比如你想学“分布式共识”或“密码学”，打开 B 站搜出一堆视频，却不知道各概念之间的因果流转与前置依赖；
-   - LearnForge 替你先搭建起从 0 到 1 的**认知阶梯（直觉模型 → 极简推导 → 机制演进 → 避坑陷阱）**，让你一眼看清整个知识全景。
+   - LearnForge 替你先搭建起从 0 到 1 的**学习路径（具体例子 → 定义 → 推导 → 常见错误）**，让你看清整个知识框架。
 
 2. **当你想要真正系统化掌握，而不是浅尝辄止时**：
    - 普通视频总结只会压缩出几百字流水账，合上电脑脑子里依然是一团乱麻；
@@ -34,7 +34,7 @@
 
 ## 💡 二、它到底做什么？
 
-你只需在对话中自然表达学习目标或提供视频链接，底层工具链自动闭环完成证据提取、脱水重构与质量审计：
+你只需在对话中自然表达学习目标或提供视频链接，底层工具链自动完成证据提取、脱水重构与质量审计：
 
 ### 场景一：横向构建体系 ——「我想学 XXX」
 > **“我想彻底搞懂 Raft 分布式一致性算法，帮我在 B 站找优质视频整理进 Obsidian。”**
@@ -64,20 +64,20 @@
 │        ↓                                                    │
 │  Teaching + Anchor + Trap (直觉双锚定 + 避坑实验室)          │
 │        ↓                                                    │
-│  Active Recall + Action (闭环自测 + 动手验证任务)            │
+│  Active Recall + Action (自测 + 动手验证)                    │
 │        ↓                                                    │
 │  Deterministic Quality Gate (对引用/来源/链接执行确定性校验)  │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-生成的每一篇笔记，均严格遵循**通用教学五项铁律**，是一套完整的“认知教学启动器（Learning Launchpad）”：
+生成的每一篇笔记，均严格遵循**通用教学五项基本原则**，是一套完整的“自包含教学复习笔记”：
 
-1. 🎯 **全篇通关目标**：明确学完本篇必须亲手解出的问题或推导出的状态机；
-2. 💡 **双重锚定直觉模型**：生活类比与计算机技术实体双重对应，击穿抽象概念卡点；
-3. 🎙️ **讲师原声锚点 (Teaching Anchor)**：全篇严选 ≤6 条讲师最具辨识度的直觉抓手、警示或关键洞察（单条 ≤100 字），附精确到秒的时间戳直达原片；
-4. ⚠️ **陷阱实验室 (Trap Lab)**：专门剖析考研与面试中最容易踩的坑、误区反例与底层破坏推演；
-5. ❓ **闭环主动自测 (Active Recall)**：内置带折叠解析的主动回忆自测题（概念/迁移/陷阱），合上电脑也能检验掌握程度；
-6. 🛠️ **动手验证任务 (Micro-task)**：配套可运行代码或命令，确保知识落地。
+1. **本篇目标**：学完本篇要能亲手解出的问题或推导出的状态机；
+2. **概念与定义**：先用具体数值例子说明，再给定义；
+3. **讲师原声锚点**：全篇严选 ≤6 条讲师最具辨识度的原话要点、警示或关键洞察（单条 ≤100 字），附精确到秒的时间戳直达原片；
+4. **常见错误与反例**：容易错的知识点、常见误区与反例推演；
+5. **自测**：带折叠解析的自测题（概念辨析/迁移计算/易错辨识）；
+6. **动手验证**：配套可运行代码或命令。
 
 ---
 
@@ -96,10 +96,10 @@
 请帮我安装这个 Agent Skill。
 
 - 源地址：https://github.com/zekcjshe/LearnForge-skill.git
-- Skill 名称：video2obsidian
+- Skill 名称：learnforge
 
 请先阅读 SKILL.md 以及所有配套文件。
-如果当前环境可以执行命令，请将包含 SKILL.md 的完整 skill 目录克隆或安装到当前智能体的 skills / 扩展技能目录（如 `$HOME/.claude/skills/video2obsidian`，或当前项目适用的技能扩展路径），保留 core/、profiles/ 等完整相对目录结构，并在对应目录下执行 `pip install -r requirements.txt` 安装必要依赖。安装完成后，请确认目标 skills 目录包含 SKILL.md 和全部配套文件。
+如果当前环境可以执行命令，请将包含 SKILL.md 的完整 skill 目录克隆或安装到当前智能体的 skills / 扩展技能目录（如 `$HOME/.claude/skills/learnforge`，或当前项目适用的技能扩展路径），保留 core/、profiles/ 等完整相对目录结构，并在对应目录下执行 `pip install -r requirements.txt` 安装必要依赖。安装完成后，请确认目标 skills 目录包含 SKILL.md 和全部配套文件。
 ```
 
 ### 方式 2：手动终端命令行安装
@@ -107,10 +107,10 @@
 
 ```bash
 # 1. 克隆至技能目录（以 Claude Code / Antigravity 为例，其他 Agent 请放入对应的技能/扩展路径）
-git clone https://github.com/zekcjshe/LearnForge-skill.git "$HOME/.claude/skills/video2obsidian"
+git clone https://github.com/zekcjshe/LearnForge-skill.git "$HOME/.claude/skills/learnforge"
 
 # 2. 安装底层音频提取与脱水依赖
-cd "$HOME/.claude/skills/video2obsidian"
+cd "$HOME/.claude/skills/learnforge"
 pip install -r requirements.txt
 ```
 
@@ -123,7 +123,7 @@ pip install -r requirements.txt
 
 ### 💬 开始使用：对 Agent 说一句话即可
 
-挂载完成后，直接在 Agent 聊天框中发送你的需求，Agent 会在后台自主闭环跑完长视频检索、音频切片脱水、时间戳审计与笔记写入全流程：
+挂载完成后，直接在 Agent 聊天框中发送你的需求，Agent 会在后台自动跑完长视频检索、音频切片脱水、时间戳审计与笔记写入全流程：
 
 - 🎯 **主题学习**：“我想彻底搞懂 Raft 分布式一致性算法，帮我在 B 站找优质视频整理进 Obsidian。”
 - 🎥 **长视频精读**：“帮我深度精读这个公开课：https://www.bilibili.com/video/BVxxxxxx”
@@ -150,12 +150,12 @@ pip install -r requirements.txt
 - **`formal_security`（形式安全型）**：密码学证明、RSA、零知识证明；
 - **`system_architecture`（系统权衡型）**：分布式共识、存储引擎、方案 Trade-off。
 
-### 3. 确定性防幻觉门禁（Quality Gate & Dual-Track Verification）
+### 3. 质量门禁（结构与来源校验）
 - **三问严选（不可替换 / 不可推导 / 一周可记忆）**：全篇硬上限 ≤6 条（单条 ≤100 字），杜绝断头碎句，必须具备完整主谓宾或因果对比；
-- **双轨真实性校验（Dual-Track）**：通过独立的 `validate_note.py` 执行双轨验证：
-  1. **字面对齐轨**：通顺原话直接与原始转录字幕匹配；
-  2. **时间窗口骨架语义轨**：经人话精炼的口水句，在原片 `[mm:ss - mm:ss]`（±25s 窗口）内计算 2-gram 字符骨架召回率（Recall ≥ 55%）。
-  既彻底杜绝大模型凭空捏造，又解放引文的教学可读性。
+- **两种真实性校验**：通过独立的 `validate_note.py` 执行：
+  1. **字面匹配**：通顺原话直接与原始转录字幕匹配；
+  2. **时间窗口语义匹配**：经精炼的引文，在原片 `[mm:ss - mm:ss]`（±25s 窗口）内计算 2-gram 字符骨架召回率（≥55%）。
+  既避免凭空捏造，又保留引文的可读性。
 
 ### 4. 幂等区间保护与知识网络
 - **逆向 Vault 索引**：仅对本地已有的真实笔记建立 `[[双链]]`，支持同名消歧；
