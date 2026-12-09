@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import frames
+import validate_note
 
 
 def test_detect_visual_cues():
@@ -30,3 +31,25 @@ def test_route_hint_inspect_on_cues_short_code_math_and_low_conf():
         [],
         ocr_meta={"total_boxes": 8, "low_conf_count": 3, "low_conf_ratio": 0.375},
     ) == "inspect"
+
+
+def test_overview_note_skips_quiz_warning():
+    overview_md = (
+        "---\n"
+        "title: 信息流概览测试\n"
+        "note_type: overview\n"
+        "---\n\n"
+        "**本篇目标**：快速梳理视频信息要点。\n\n"
+        "> 🎥 来源原片：[01:10]\n\n"
+        "## 一、核心观点\n"
+        "要点整理。\n"
+    )
+    res = validate_note.validate_note(overview_md)
+    assert not any("自测" in w for w in res["warnings"])
+    assert res["scores"]["teaching_completeness"] == 1.0
+
+    hardcore_md = overview_md.replace("note_type: overview\n", "")
+    res_hardcore = validate_note.validate_note(hardcore_md)
+    assert any("自测" in w for w in res_hardcore["warnings"])
+    assert res_hardcore["scores"]["teaching_completeness"] < 1.0
+

@@ -335,7 +335,22 @@ def check_anchors(note_text: str, archive_text: str = '') -> dict:
     }
 
 
-def validate_note(content: str, vault_root: Path | None = None, archive_text: str = "") -> dict:
+def _is_overview_note(content: str) -> bool:
+    """检测 Frontmatter 是否标记为非硬核/信息流概览笔记（跳过自测题强制校验）。"""
+    fm = re.match(r"\A---\n(.*?)\n---\n", content, re.DOTALL)
+    if not fm:
+        return False
+    block = fm.group(1)
+    if re.search(r"^\s*note_type\s*:\s*[\"']?overview[\"']?\s*$", block, re.MULTILINE | re.IGNORECASE):
+        return True
+    if re.search(r"^\s*(?:skip_quiz|no_quiz)\s*:\s*true\s*$", block, re.MULTILINE | re.IGNORECASE):
+        return True
+    if re.search(r"^\s*quiz\s*:\s*false\s*$", block, re.MULTILINE | re.IGNORECASE):
+        return True
+    return False
+
+
+def validate_note(content: str, vault_root: Path | None = None, archive_text: str = "", skip_quiz: bool = False) -> dict:
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -374,7 +389,9 @@ def validate_note(content: str, vault_root: Path | None = None, archive_text: st
     if not has_global_goal:
         warnings.append("缺失本篇目标（**本篇目标**）")
 
-    # 闭环自测：精准校验是否包含至少 3 道题与配对折叠答案
+    quiz_exempt = skip_quiz or _is_overview_note(content)
+
+    # 闭环自测：仅硬核教学笔记要求至少 3 道题与配对折叠答案；overview/信息流笔记豁免
     recall_match = re.search(r"(?:##\s+.*?(?:自测|Active Recall|Post-test).*?\n)([\s\S]*?)(?=\n##\s+|\Z)", content, re.IGNORECASE)
     has_active_recall = bool(recall_match)
     recall_text = recall_match.group(1) if recall_match else ""
@@ -394,13 +411,14 @@ def validate_note(content: str, vault_root: Path | None = None, archive_text: st
     q_count = len(questions)
     a_count = len(answers)
 
-    if not has_active_recall:
-        warnings.append("缺失自测模块（标题含“自测”即可）")
-    else:
-        if q_count < 3:
-            warnings.append(f"自测题不足 3 道（实际检测到 {q_count} 道，至少 3 道：概念/迁移/陷阱）")
-        if a_count < q_count:
-            warnings.append(f"自测题与折叠答案未配对（检测到 {q_count} 道题，仅发现 {a_count} 处折叠答案）")
+    if not quiz_exempt:
+        if not has_active_recall:
+            warnings.append("缺失自测模块（标题含“自测”即可；信息流/概览视频可在 Frontmatter 加 note_type: overview 跳过）")
+        else:
+            if q_count < 3:
+                warnings.append(f"自测题不足 3 道（实际检测到 {q_count} 道，至少 3 道：概念/迁移/陷阱）")
+            if a_count < q_count:
+                warnings.append(f"自测题与折叠答案未配对（检测到 {q_count} 道题，仅发现 {a_count} 处折叠答案）")
 
     # 3. 来源可溯性检查
     has_time_anchors = bool(re.search(r"(\[\d{1,2}:\d{2}(?::\d{2})?[^\]]*\]|[?&]t=\d+)", content))
@@ -487,10 +505,11 @@ def validate_note(content: str, vault_root: Path | None = None, archive_text: st
     teach_score = 1.0
     if not has_global_goal:
         teach_score -= 0.2
-    if not has_active_recall:
-        teach_score -= 0.25
-    elif q_count < 3 or a_count < q_count:
-        teach_score -= 0.15
+    if not quiz_exempt:
+        if not has_active_recall:
+            teach_score -= 0.25
+        elif q_count < 3 or a_count < q_count:
+            teach_score -= 0.15
     teach_score = max(0.0, teach_score)
 
     trace_score = 1.0
@@ -545,6 +564,7 @@ def main() -> int:
     ap.add_argument("--archive", default=None, help="可选：原始 transcript/_archive.json 路径（用于校验 Anchor 原文溯源）")
     ap.add_argument("--audit", default=None, help="可选：anchor_audit.json 路径（用于校验 Anchor 审计资产合规性）")
     ap.add_argument("--generate-audit", default=None, metavar="VIDEO_ID", help="为当前笔记中实际提取的 Anchor 自动生成 anchor_audit.json 骨架模板")
+    ap.add_argument("--skip-quiz", action="store_true", help="跳过自测题检查（适用于纯信息流/概览/访谈类视频）")
     args = ap.parse_args()
 
     in_path = Path(args.input)
@@ -588,7 +608,7 @@ def main() -> int:
         else:
             archive_text = raw_archive
 
-    res = validate_note(content, vault_root=vault_root, archive_text=archive_text)
+    res = validate_note(content, vault_root=vault_root, archive_text=archive_text, skip_quiz=args.skip_quiz)
 
     # 可选/自动检查 anchor_audit 资产合规性
     audit_file = Path(args.audit) if args.audit else (in_path.parent / "anchor_audit.json")
