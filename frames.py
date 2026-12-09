@@ -92,6 +92,51 @@ JPEG_QUALITY = 2                # ffmpeg -q:v，2 接近视觉无损（幻灯片
 OCR_MIN_SCORE = 0.5
 OCR_MIN_CHARS = 2
 
+# 讲解里出现这些词，说明讲师正在用画面作为信息载体（"你看这个图""这条线""运行结果"）。
+# 它们是视觉路由的高信号：这类帧即便 OCR 有字，也要打开图由多模态判断走
+# "识图转文字"还是"贴图+文字配合"，不能只靠 OCR 文本猜。
+VISUAL_CUES = (
+    "看图", "这个图", "这张图", "如图", "图里", "这条线", "屏幕上", "屏幕",
+    "代码", "运行结果", "输出", "报错", "公式", "箭头", "表格", "坐标系",
+    "画一下", "画个", "标出", "圈出", "框出", "推导",
+    "演示", "动画", "流程图", "示意图", "时序", "波形", "手写", "板书", "截图",
+)
+
+
+def detect_visual_cues(text: str) -> list[str]:
+    return sorted({c for c in VISUAL_CUES if c in text})
+
+
+_CODE_MARKERS = ("{", "}", ";", "#include", "def ", "class ", "function ", "=>",
+                 "printf(", "print(", "console.", "$ ", "npm ", "pip ")
+
+_MATH_MARKERS = (
+    "∑", "∫", "∏", "√", "∈", "∉", "⊆", "∪", "∩", "∀", "∃",
+    "→", "⇒", "⇔", "≤", "≥", "≠", "≈", "≡", "⊕", "⊗", "∂", "∇",
+    "λ", "σ", "θ", "π", "α", "β", "Δ", "Ω", "Θ", "O(n", "O(1", "O(log",
+)
+
+
+def route_hint(ocr_text: str, cues: list[str], ocr_meta: Optional[dict] = None) -> str:
+    """给写笔记的 agent 一个默认路由，减少每帧都开图判断的成本。
+
+    - "inspect"：讲师在指画面（visual_cue），或 OCR 信息不足，或疑似代码/公式，
+      或低置信度文本框比例较高，必须打开图片由多模态判断走"识图转文字"还是"贴图配合"；
+    - "text"：无指代且 OCR 文本量足够、无代码/公式/低置信度异常，默认按"识图转文字"处理。
+
+    注意这只是默认值。最终仍按"读者只看文字会不会学错/学漏"判定。
+    """
+    text = ocr_text or ""
+    if cues:
+        return "inspect"
+    if len(text) < 80:
+        return "inspect"
+    if any(m in text for m in _CODE_MARKERS) or any(m in text for m in _MATH_MARKERS):
+        return "inspect"
+    if ocr_meta and ocr_meta.get("low_conf_count", 0) >= 2 and ocr_meta.get("low_conf_ratio", 0.0) >= 0.25:
+        return "inspect"
+    return "text"
+
 
 def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
@@ -472,7 +517,7 @@ def dedupe_frames(frames: list[dict], pinned_every: int = 0) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # OCR
 # --------------------------------------------------------------------------- #
-def ocr_images(paths: list[Path]) -> dict[str, str]:
+def ocr_images(paths: list[Path], stats_out: Optional[dict[str, dict]] = None) -> dict[str, str]:
     """批量 OCR。缺依赖或单张失败都只降级，不阻断整条管线。
 
     为什么用 rapidocr 而不是 tesseract：本机没有 tesseract，rapidocr_onnxruntime
@@ -490,16 +535,29 @@ def ocr_images(paths: list[Path]) -> dict[str, str]:
         try:
             result, _ = engine(str(p))
             lines = []
+            total_boxes = 0
+            low_conf_count = 0
             for item in result or []:
                 if len(item) < 3:
                     continue
+                total_boxes += 1
                 text, score = str(item[1]).strip(), float(item[2])
-                if score >= OCR_MIN_SCORE and len(text) >= OCR_MIN_CHARS:
+                if score < OCR_MIN_SCORE:
+                    low_conf_count += 1
+                elif len(text) >= OCR_MIN_CHARS:
                     lines.append(text)
             out[p.name] = "\n".join(lines)
+            if stats_out is not None:
+                stats_out[p.name] = {
+                    "total_boxes": total_boxes,
+                    "low_conf_count": low_conf_count,
+                    "low_conf_ratio": round(low_conf_count / total_boxes, 3) if total_boxes else 0.0,
+                }
         except Exception as exc:
             log(f"[ocr] {p.name} 失败：{exc}")
             out[p.name] = ""
+            if stats_out is not None:
+                stats_out[p.name] = {"total_boxes": 0, "low_conf_count": 0, "low_conf_ratio": 0.0}
         if i % 20 == 0:
             log(f"[ocr] {i}/{len(paths)}")
     return out
@@ -894,7 +952,8 @@ def cmd_extract(args) -> int:
         for i, s in enumerate(slides, 1):
             s["index"] = i
 
-        ocr_map = ocr_images([Path(s["_path"]) for s in slides]) if args.ocr != "off" else {}
+        ocr_stats: dict[str, dict] = {}
+        ocr_map = ocr_images([Path(s["_path"]) for s in slides], stats_out=ocr_stats) if args.ocr != "off" else {}
         slides = merge_by_ocr(slides, ocr_map, args.merge_ocr)
         for i, s in enumerate(slides, 1):
             s["index"] = i
@@ -908,9 +967,17 @@ def cmd_extract(args) -> int:
         payload_slides = []
         for s in slides:
             item = {k: v for k, v in s.items() if not k.startswith("_")}
-            item["ocr"] = ocr_map.get(Path(s["_path"]).name, "")
+            fname = Path(s["_path"]).name
+            item["ocr"] = ocr_map.get(fname, "")
             item["ocr_chars"] = len(item["ocr"])
             item["speech"] = s.get("speech", "")
+            cues = detect_visual_cues(item["speech"])
+            item["visual_cue"] = bool(cues)
+            item["cue_terms"] = cues
+            ocr_meta = ocr_stats.get(fname)
+            if ocr_meta:
+                item["ocr_low_conf_ratio"] = ocr_meta["low_conf_ratio"]
+            item["route_hint"] = route_hint(item["ocr"], cues, ocr_meta=ocr_meta)
             payload_slides.append(item)
 
         payload = {
@@ -1020,6 +1087,88 @@ def cmd_index(args) -> int:
     return 0
 
 
+def cmd_crop(args) -> int:
+    """从整帧里裁出与某段文字对应的区域。
+
+    【为什么需要】整帧截图把 WPS 工具栏、页码、无关题目一起带进笔记，图里的
+    有效信息占比很低。图片的唯一职责是服务笔记质量，所以默认应该裁到"这句话
+    /这个公式所在的区域"，而不是整屏。
+
+    两种定位方式：
+      --query 关键词：跑 OCR 找到包含该文字的文本框，取并集后加 padding；
+      --box x1,y1,x2,y2：归一化坐标，人工指定。
+    """
+    image = Path(args.image).expanduser().resolve()
+    if not image.is_file():
+        log(f"[error] 图片不存在：{image}")
+        return 1
+    from PIL import Image
+    im = Image.open(image).convert("RGB")
+    width, height = im.size
+
+    if args.box:
+        try:
+            x1, y1, x2, y2 = (float(v) for v in args.box.split(","))
+        except Exception:
+            log("[error] --box 需要 4 个归一化数字：x1,y1,x2,y2")
+            return 2
+        left, top = int(x1 * width), int(y1 * height)
+        right, bottom = int(x2 * width), int(y2 * height)
+    else:
+        if not args.query:
+            log("[error] 需要 --query 关键词或 --box 坐标")
+            return 2
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+        except Exception:
+            log("[error] 未安装 rapidocr-onnxruntime，无法按文字定位；请改用 --box")
+            return 2
+        result, _ = RapidOCR()(str(image))
+        hits = []
+        hit_idx = []
+        for idx, item in enumerate(result or []):
+            if len(item) < 3:
+                continue
+            box, text, score = item[0], str(item[1]), float(item[2])
+            if score >= OCR_MIN_SCORE and args.query in text:
+                hits.append((min(p[0] for p in box), min(p[1] for p in box),
+                             max(p[0] for p in box), max(p[1] for p in box)))
+                hit_idx.append(idx)
+        if not hits:
+            log(f"[error] 图里没有找到「{args.query}」")
+            return 1
+        # 单行匹配往往只是题干的一句话。默认向下/向上各扩若干行，把整道题
+        # （题干 + 四个选项）一起裁进来，否则会裁出半道题。
+        if args.lines and hit_idx:
+            lo = max(0, min(hit_idx) - args.lines)
+            hi = min(len(result) - 1, max(hit_idx) + args.lines)
+            hits = []
+            for item in result[lo:hi + 1]:
+                if len(item) < 3 or float(item[2]) < OCR_MIN_SCORE:
+                    continue
+                box = item[0]
+                hits.append((min(p[0] for p in box), min(p[1] for p in box),
+                             max(p[0] for p in box), max(p[1] for p in box)))
+        left = int(min(h[0] for h in hits))
+        top = int(min(h[1] for h in hits))
+        right = int(max(h[2] for h in hits))
+        bottom = int(max(h[3] for h in hits))
+        span = max(right - left, bottom - top)
+        pad = int(span * max(0.0, args.pad))
+        left, top = left - pad, top - pad
+        right, bottom = right + pad, bottom + pad
+
+    left, top = max(0, min(left, width - 1)), max(0, min(top, height - 1))
+    right, bottom = max(left + 1, min(right, width)), max(top + 1, min(bottom, height))
+    if right - left < 16 or bottom - top < 16:
+        log("[error] 裁剪区域过小，检查 --query/--box")
+        return 1
+    out = Path(args.out).expanduser() if args.out else image.with_name(f"{image.stem}_crop.jpg")
+    im.crop((left, top, right, bottom)).save(out, quality=95)
+    print(str(out))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="video2obsidian 画面证据提取器")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1063,6 +1212,15 @@ def build_parser() -> argparse.ArgumentParser:
     al.add_argument("dir")
     al.add_argument("--transcript", default="auto",
                     help="extract.py 的 run 目录、chunk JSON 或 single segments JSON；auto=自动查找")
+
+    cr = sub.add_parser("crop", help="按关键词或坐标从整帧中裁出对应信息区域")
+    cr.add_argument("image")
+    cr.add_argument("--query", default=None, help="要定位的文字（OCR 子串匹配）")
+    cr.add_argument("--box", default=None, help="归一化坐标 x1,y1,x2,y2")
+    cr.add_argument("--pad", type=float, default=0.15, help="匹配框外的留白比例（默认 0.15）")
+    cr.add_argument("--lines", type=int, default=0,
+                    help="以匹配行为中心，向上/向下各扩 N 行（整道题建议 3~5）")
+    cr.add_argument("--out", default=None)
     return ap
 
 
@@ -1083,6 +1241,8 @@ def main() -> int:
         return cmd_frame_at(args)
     if args.cmd == "align":
         return cmd_align(args)
+    if args.cmd == "crop":
+        return cmd_crop(args)
     return cmd_index(args)
 
 
